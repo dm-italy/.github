@@ -247,8 +247,28 @@ runs:
 
         echo "Pushing branch '$BRANCH_NAME' and new tag: $TAG_NAME"
 
-        # Push the branch first
-        git push origin "$BRANCH_NAME"
+        # Push the branch first. Several workflows may bump versions on the same branch at the
+        # same time (e.g. one per service in a monorepo): if the push is rejected because the
+        # remote moved, rebase the release commit on top of it, move the tag and retry.
+        MAX_ATTEMPTS=5
+        attempt=1
+        until git push origin "HEAD:refs/heads/$BRANCH_NAME"; do
+          if [ "$attempt" -ge "$MAX_ATTEMPTS" ]; then
+            echo "::error::Push to '$BRANCH_NAME' still rejected after $MAX_ATTEMPTS attempts"
+            exit 1
+          fi
+          attempt=$((attempt + 1))
+          echo "Push rejected, rebasing on origin/$BRANCH_NAME (attempt $attempt/$MAX_ATTEMPTS)..."
+          sleep $((RANDOM % 10 + 5))
+          git fetch origin "$BRANCH_NAME"
+          if ! git rebase FETCH_HEAD; then
+            git rebase --abort || true
+            echo "::error::Release commit conflicts with origin/$BRANCH_NAME, cannot rebase automatically"
+            exit 1
+          fi
+          # The release commit got a new SHA: move the annotated tag onto it
+          git tag -f -a "$TAG_NAME" -m "chore(release): ${{ steps.version.outputs.new_version }}"
+        done
 
         # Push only the new tag (with --force in case it exists remotely)
         git push origin "refs/tags/$TAG_NAME" --force
